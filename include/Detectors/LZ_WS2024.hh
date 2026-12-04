@@ -247,53 +247,6 @@ class LZ_Detector_2024 : public VDetector {
 
     return phoTravT;  // this function follows arXiv:2603.26877
   }
-  
-  // The following function was not used in LZ's WS2024. It has been copied from the public NEST file for LUX, just so that NEST has it available, in order to prevent an error.
-  vector<double> SinglePEWaveForm(double area, double t0) override {
-    vector<double> PEperBin;
-
-    double threshold = PULSEHEIGHT;  // photo-electrons
-    double sigma = PULSE_WIDTH;      // ns
-    area *= 10. * (1. + threshold);
-    double amplitude = area / (sigma * sqrt(2. * M_PI)),
-           signal;  // assumes perfect Gaussian
-
-    double tStep1 = SAMPLE_SIZE / 1e2;  // ns, make sure much smaller than
-                                        // sample size; used to generate MC-true
-                                        // pulses essentially
-    double tStep2 =
-        SAMPLE_SIZE;  // ns; 1 over digitization rate, 100 MHz assumed here
-
-    double time = -5. * sigma;
-    bool digitizeMe = false;
-    while (true) {
-      signal = amplitude * exp(-pow(time, 2.) / (2. * sigma * sigma));
-      if (signal < threshold) {
-        if (digitizeMe)
-          break;
-        else
-          ;  // do nothing - goes down to advancing time block
-      } else {
-        if (digitizeMe)
-          PEperBin.push_back(signal);
-        else {
-          if (RandomGen::rndm()->rand_uniform() < 2. * (tStep1 / tStep2)) {
-            PEperBin.push_back(time + t0);
-            PEperBin.push_back(signal);
-            digitizeMe = true;
-          } else {
-          }
-        }
-      }
-      if (digitizeMe)
-        time += tStep2;
-      else
-        time += tStep1;
-      if (time > 5. * sigma) break;
-    }
-
-    return PEperBin;
-  }
 
   std::vector<double> get_nr_yield_params(){
     return m_NRYieldsParam;

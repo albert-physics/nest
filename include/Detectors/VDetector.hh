@@ -148,10 +148,12 @@ class VDetector {
   }
 
   virtual double OptTrans(double, double, double) { return 0.; }
-  virtual std::vector<double> SinglePEWaveForm(double, double) {
-    std::vector<double> PEperBin = {0.};
-    return PEperBin;
-  }
+
+  // Digitised pulse of one photoelectron of the given area [phe] arriving at t0 [ns].
+  // Returns {start time [ns], amplitude of each SAMPLE_SIZE sample [phe]...}, or an
+  // empty vector if no sample passed PULSEHEIGHT. Default: Gaussian of width
+  // PULSE_WIDTH with a random digitisation start; override for another SPE shape.
+  virtual std::vector<double> SinglePEWaveForm(double area, double t0);
 
  protected:
   std::string name = "VDetector";
