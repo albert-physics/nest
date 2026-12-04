@@ -73,6 +73,9 @@
 
 #include "VDetector.hh"
 
+#include <algorithm>
+#include <limits>
+
 using namespace std;
 
 class LZ_Detector_2024 : public VDetector {
@@ -219,65 +222,29 @@ class LZ_Detector_2024 : public VDetector {
   
   double OptTrans(double xPos_mm, double yPos_mm, double zPos_mm) override {
     double phoTravT, z_m = zPos_mm/1000.;
-    
-    double A = 0.113 - 0.19 * z_m + 0.185 * pow(z_m, 2.);
-    if (A < 0.) A = 0.;  // cannot have negative probability
-    double B_a = 0.983 + 0.137 * z_m + 0.033 * pow(z_m, 2.);
-    double B_b = 1. - B_a;
-    double tau_a = 47.304 + 3.26 * z_m - 5.077 * pow(z_m, 2.) + 1.468 * pow(z_m, 3.);  // all times in nanoseconds
-    double tau_b = 14.138 - 30.180 * z_m + 52.954 * pow(z_m, 2.) - 19.330 * pow(z_m, 3.);
-    if (tau_b < 0.) tau_b = 0.;  // cannot have negative time
-    
-    double Zmax = max(153.9-z_m*100., 14.8+z_m*100.);
-    double Tdirect = sqrt(pow(82.73, 2.)+pow(Zmax, 2.))/17.75; //in ns
-    
-    vector<double> t_array;
-    for (int ii = 0; ii < 250; ++ii) t_array.push_back(double(ii));
-    vector<double> pdf_array;
-    for (int ip = 0; ip < 250; ++ip) {
-      double pdf = B_a/tau_a*exp(-t_array[ip]/tau_a)+B_b/tau_b*exp(-t_array[ip]/tau_b);
-      pdf_array.push_back(pdf);
-    }
-    double total = accumulate(pdf_array.begin(), pdf_array.end(), 0.0);
-    vector<double> pdfNorm_array;
-    for (int pp = 0; pp < 250; ++pp) {
-      double newpdf = pdf_array[pp]/total;
-      pdfNorm_array.push_back(newpdf);
-    }
-    vector<double> cdf_array;
-    cdf_array.push_back(0.);
-    for (int c = 1; c < 250; ++c) {
-      double tem = 0.;
-      for (int cc = 0; cc < c; ++cc) tem += pdfNorm_array[cc];
-      cdf_array.push_back(tem);
-    }
-    
-    if ( RandomGen::rndm()->rand_uniform() < A ) {
+
+    // The travel-time distribution depends only on z, so it is rebuilt only when z changes
+    if (not (z_m == fTransportZ_m)) BuildTransportTable(z_m);
+
+    if ( RandomGen::rndm()->rand_uniform() < fTransportA ) {
       double Zmin = min(153.9-z_m*100., 14.8+z_m*100.);
       double TdirectMin = Zmin/17.75; // in ns
-      phoTravT = TdirectMin + (Tdirect-TdirectMin)*RandomGen::rndm()->rand_uniform();  // direct travel time to PMTs (low)
+      phoTravT = TdirectMin + (fTransportTdirect-TdirectMin)*RandomGen::rndm()->rand_uniform();  // direct travel time to PMTs (low)
     }
     else {
       double y = RandomGen::rndm()->rand_uniform();
-      vector<double> diff_array;
-      for (int dd = 0; dd < 250; ++dd) {
-        double diff = fabs(cdf_array[dd]-y);
-        diff_array.push_back(diff);
-      }
-      auto it = min_element(begin(diff_array), end(diff_array));
-      int ind = distance(begin(diff_array), it);
-      phoTravT = t_array[ind];
-      phoTravT += Tdirect; //ns
+      phoTravT = double(ClosestCdfBin(y));  // bin index is the time in ns
+      phoTravT += fTransportTdirect; //ns
     }
-    
+
     double k_add = z_m*100./2.;  // if you want more realistic photon transit times (cf. BACCARAT) keep this smearing
     phoTravT += k_add * RandomGen::rndm()->rand_uniform();
     //double sig = RandomGen::rndm()->rand_gauss(3.84, .09, true); // includes stat unc but not syst
     //phoTravT += RandomGen::rndm()->rand_gauss(0.00, sig,false);  // the overall width added to photon time spectra by the effects in the electronics and the data reduction pipeline
-    
-    if (phoTravT > DBL_MAX) phoTravT = tau_a;
+
+    if (phoTravT > DBL_MAX) phoTravT = fTransportTauA;
     if (phoTravT < -DBL_MAX) phoTravT = 0.00;
-    
+
     return phoTravT;  // this function follows arXiv:2603.26877
   }
   
@@ -379,6 +346,67 @@ class LZ_Detector_2024 : public VDetector {
   std::vector<double> m_NRYieldsParam = m_NRYieldsParam_WS2024;
   std::vector<double> m_ERYieldsParam = m_ERYieldsParam_WS2024;
   std::vector<double> m_NRERWidthsParam = m_NRERWidthsParam_WS2024;
+
+  // OptTrans's z-dependent travel-time distribution, cached for the last z (NaN: none yet)
+  double fTransportZ_m = std::numeric_limits<double>::quiet_NaN();
+  double fTransportA = 0.;
+  double fTransportTauA = 0.;
+  double fTransportTdirect = 0.;
+  std::vector<double> fTransportCdf;  // CDF over 1 ns bins, 0-249 ns
+  bool fTransportCdfMonotonic = false;
+
+  void BuildTransportTable(double z_m) {
+    double A = 0.113 - 0.19 * z_m + 0.185 * pow(z_m, 2.);
+    if (A < 0.) A = 0.;  // cannot have negative probability
+    double B_a = 0.983 + 0.137 * z_m + 0.033 * pow(z_m, 2.);
+    double B_b = 1. - B_a;
+    double tau_a = 47.304 + 3.26 * z_m - 5.077 * pow(z_m, 2.) + 1.468 * pow(z_m, 3.);  // all times in nanoseconds
+    double tau_b = 14.138 - 30.180 * z_m + 52.954 * pow(z_m, 2.) - 19.330 * pow(z_m, 3.);
+    if (tau_b < 0.) tau_b = 0.;  // cannot have negative time
+
+    double Zmax = max(153.9-z_m*100., 14.8+z_m*100.);
+    double Tdirect = sqrt(pow(82.73, 2.)+pow(Zmax, 2.))/17.75; //in ns
+
+    const int numBins = 250;
+    std::vector<double> pdf(numBins);
+    for (int ip = 0; ip < numBins; ++ip) {
+      double t = double(ip);
+      pdf[ip] = B_a/tau_a*exp(-t/tau_a)+B_b/tau_b*exp(-t/tau_b);
+    }
+    double total = accumulate(pdf.begin(), pdf.end(), 0.0);
+
+    // Running sum adds the normalised pdf in the same order as summing each bin from 0
+    fTransportCdf.assign(numBins, 0.);
+    double runningSum = 0.;
+    for (int c = 1; c < numBins; ++c) {
+      runningSum += pdf[c - 1] / total;
+      fTransportCdf[c] = runningSum;
+    }
+    bool allFinite = std::all_of(fTransportCdf.begin(), fTransportCdf.end(),
+                                 [](double value) { return std::isfinite(value); });
+    fTransportCdfMonotonic = allFinite and std::is_sorted(fTransportCdf.begin(), fTransportCdf.end());
+
+    fTransportZ_m = z_m;
+    fTransportA = A;
+    fTransportTauA = tau_a;
+    fTransportTdirect = Tdirect;
+  }
+
+  // Index of the CDF bin closest to y, taking the first on ties as std::min_element does
+  int ClosestCdfBin(double y) const {
+    const std::vector<double>& cdf = fTransportCdf;
+    if (not fTransportCdfMonotonic) {
+      int closest = 0;
+      for (int i = 1; i < int(cdf.size()); ++i)
+        if (fabs(cdf[i] - y) < fabs(cdf[closest] - y)) closest = i;
+      return closest;
+    }
+    int index = int(std::lower_bound(cdf.begin(), cdf.end(), y) - cdf.begin());
+    if (index == int(cdf.size())) index = int(cdf.size()) - 1;
+    else if (index > 0 and fabs(cdf[index - 1] - y) <= fabs(cdf[index] - y)) index = index - 1;
+    while (index > 0 and cdf[index - 1] == cdf[index]) --index;
+    return index;
+  }
 };
 
 

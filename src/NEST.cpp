@@ -57,7 +57,6 @@ double NESTcalc::PhotonTime(INTERACTION_TYPE species, bool exciton,
   // if ( dfield > 60. ) dfield = 60. // makes Xed work. 200 for LUX Run04
   // instead. A mystery! Why no field dep?
 
-  double LET = CalcElectronLET(energy, ATOM_NUM);
   if (ValidityTests::nearlyEqual(ATOM_NUM, 18.)) {
     // copied from 2013 NEST version for LAr on LBNE
     tau1 = RandomGen::rndm()->rand_gauss(6, 0.8,
@@ -1542,14 +1541,14 @@ const vector<double> &NESTcalc::GetS1(
 
     int ii, index;
     double min = 1e100, pTime;
+    const double s1BottomFraction = fdetector->FitTBA(truthPosX, truthPosY, truthPosZ)[0];
     for (ii = 0; ii < (int)std::abs(spike); ++ii) {
       PEperBin.clear();
       PEperBin = fdetector->SinglePEWaveForm(
           photon_areas[0][ii] + photon_areas[1][ii], photon_times[ii]);
       int total = static_cast<int>(PEperBin.size()) - 1;
       int whichArray;
-      if (RandomGen::rndm()->rand_uniform() <
-          fdetector->FitTBA(truthPosX, truthPosY, truthPosZ)[0]) {
+      if (RandomGen::rndm()->rand_uniform() < s1BottomFraction) {
         whichArray = 0;
       } else {
         whichArray = 1;
@@ -1844,6 +1843,8 @@ const vector<double> &NESTcalc::GetS2(
     double dt_gas = gasGap / driftVelocity_gas;
     double sigmaDLg = 10. * sqrt(2. * Diff_Long_Gas * dt_gas * 1e-6);
     double sigmaDTg = 10. * sqrt(2. * Diff_Tran_Gas * dt_gas * 1e-6);
+    const double s2BottomFraction = fdetector->FitTBA(truthPosX, truthPosY, truthPosZ)[1];
+    const double speMean = 1. / RandomGen::rndm()->FindNewMean(fdetector->get_sPEres());
     double tauTrap = 0.28326 + 5303/(dfield*dfield);  // microseconds, to match
     // LZ SR3, LUX Run03, Xe100/10. 0.185 (fixed) based on 1310.1117 (Gaussian)
     double min = 1e100;
@@ -1915,8 +1916,7 @@ const vector<double> &NESTcalc::GetS2(
       }
       for (double j = 0.; j < SE; j += 1.) {
         double phe = RandomGen::rndm()->rand_zero_trunc_gauss(
-            1. / RandomGen::rndm()->FindNewMean(fdetector->get_sPEres()),
-            fdetector->get_sPEres());
+            speMean, fdetector->get_sPEres());
         if (i < Nee || !eTrain) pulseArea += phe;
         origin = fdetector->get_TopDrift() +
                  gasGap * RandomGen::rndm()->rand_uniform();
@@ -1927,8 +1927,7 @@ const vector<double> &NESTcalc::GetS2(
                             1e3 +
                         photon_times[k];
         if (offset < min) min = offset;
-        if (RandomGen::rndm()->rand_uniform() <
-            fdetector->FitTBA(truthPosX, truthPosY, truthPosZ)[1]) {
+        if (RandomGen::rndm()->rand_uniform() < s2BottomFraction) {
           AreaTableBot[0].emplace_back(phe);
           AreaTableTop[0].emplace_back(0.0);
         } else {
@@ -1940,8 +1939,6 @@ const vector<double> &NESTcalc::GetS2(
     }
     int numPts = Nphe * 1000;
     if (numPts < 1000 / SAMPLE_SIZE) numPts = 1000 / SAMPLE_SIZE;
-    AreaTableBot[1].resize(numPts, 0.);
-    AreaTableTop[1].resize(numPts, 0.);
     min -= 5. * SAMPLE_SIZE;
     for (k = 0; k < Nphe; ++k) {
       vector<double> PEperBin;
@@ -1956,6 +1953,10 @@ const vector<double> &NESTcalc::GetS2(
         double eTime = PEperBin[0] + i * SAMPLE_SIZE;
         int index = int(floor(eTime / SAMPLE_SIZE + 0.5));
         index = NESTcalc::clamp(index, 0, numPts - 1);
+        if (index >= int(AreaTableBot[1].size())) {
+          AreaTableBot[1].resize(index + 1, 0.);
+          AreaTableTop[1].resize(index + 1, 0.);
+        }
         if (ValidityTests::nearlyEqual(AreaTableBot[0][k], 0.0))
           AreaTableTop[1][index] += 10. * AreaTableTop[0][k] /
                                     (PULSE_WIDTH * sqrt2_PI) *
@@ -1969,7 +1970,7 @@ const vector<double> &NESTcalc::GetS2(
         }
       }
     }
-    for (k = 0; k < numPts; ++k) {
+    for (k = 0; k < AreaTableBot[1].size(); ++k) {
       if ((AreaTableBot[1][k] + AreaTableTop[1][k]) <= PULSEHEIGHT) continue;
       wf_time.emplace_back(k * SAMPLE_SIZE + int64_t(min + SAMPLE_SIZE / 2.));
       wf_amp.emplace_back(AreaTableBot[1][k] + AreaTableTop[1][k]);
@@ -2028,11 +2029,10 @@ const vector<double> &NESTcalc::GetS2(
   double Nphd = pulseArea / (1. + fdetector->get_P_dphe());
   double NphdC = pulseAreaC / (1. + fdetector->get_P_dphe());
 
+  const double bottomFraction = fdetector->FitTBA(truthPosX, truthPosY, truthPosZ)[1];
   double S2b = RandomGen::rndm()->rand_gauss(
-      fdetector->FitTBA(truthPosX, truthPosY, truthPosZ)[1] * pulseArea,
-      sqrt(fdetector->FitTBA(truthPosX, truthPosY, truthPosZ)[1] * pulseArea *
-           (1. - fdetector->FitTBA(truthPosX, truthPosY, truthPosZ)[1])),
-      true);
+      bottomFraction * pulseArea,
+      sqrt(bottomFraction * pulseArea * (1. - bottomFraction)), true);
   double S2bc =
       S2b / exp(-dt / fdetector->get_eLife_us()) /
       posDepSm;  // for detectors using S2 bottom-only in their analyses
