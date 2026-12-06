@@ -1564,10 +1564,8 @@ const vector<double> &NESTcalc::GetS1(
         }
         AreaTable[whichArray][index] +=
             10. * (1. + PULSEHEIGHT) *
-            (photon_areas[0][ii] + photon_areas[1][ii]) /
-            (PULSE_WIDTH * sqrt2_PI) *
-            exp(-pow(pTime - photon_times[ii], 2.) /
-                (2. * PULSE_WIDTH * PULSE_WIDTH));
+            (photon_areas[0][ii] + photon_areas[1][ii]) *
+            fdetector->SinglePEPulse(pTime - photon_times[ii]);
       }
       if (total >= 0) {
         if (PEperBin[0] < min) {
@@ -1957,16 +1955,11 @@ const vector<double> &NESTcalc::GetS2(
           AreaTableBot[1].resize(index + 1, 0.);
           AreaTableTop[1].resize(index + 1, 0.);
         }
+        const double shape = fdetector->SinglePEPulse(eTime - TimeTable[k] + min);
         if (ValidityTests::nearlyEqual(AreaTableBot[0][k], 0.0))
-          AreaTableTop[1][index] += 10. * AreaTableTop[0][k] /
-                                    (PULSE_WIDTH * sqrt2_PI) *
-                                    exp(-pow(eTime - TimeTable[k] + min, 2.) /
-                                        (2. * PULSE_WIDTH * PULSE_WIDTH));
+          AreaTableTop[1][index] += 10. * AreaTableTop[0][k] * shape;
         else {
-          AreaTableBot[1][index] += 10. * AreaTableBot[0][k] /
-                                    (PULSE_WIDTH * sqrt2_PI) *
-                                    exp(-pow(eTime - TimeTable[k] + min, 2.) /
-                                        (2. * PULSE_WIDTH * PULSE_WIDTH));
+          AreaTableBot[1][index] += 10. * AreaTableBot[0][k] * shape;
         }
       }
     }

@@ -13,6 +13,7 @@
 #ifndef VDetector_hh
 #define VDetector_hh 1
 
+#include <utility>
 #include <vector>
 
 class VDetector {
@@ -37,6 +38,10 @@ class VDetector {
   double get_coinWind() const { return coinWind; }
   int get_coinLevel() const { return coinLevel; }
   int get_numPMTs() const { return numPMTs; }
+
+  // Single-phe pulse shape parameters
+  double get_pulseWidth() const { return pulseWidth; }
+  bool has_SinglePEPulseTable() const { return not pulseTableTimes.empty(); }
 
   // Ionization and Secondary Scintillation (S2) parameters
   double get_g1_gas() const { return g1_gas; }
@@ -95,6 +100,14 @@ class VDetector {
   void set_coinLevel(int param) { coinLevel = param; }
   void set_numPMTs(int param) { numPMTs = param; }
 
+  // Single-phe pulse shape parameters
+  void set_pulseWidth(double param) { pulseWidth = param; }  // default Gaussian pulse sigma [ns]
+  // Pulse shape from a table: amplitude[i] at times_ns[i] after arrival, any normalisation,
+  // linear in between and zero outside the table
+  void set_SinglePEPulse(const std::vector<double>& times_ns, const std::vector<double>& amplitude);
+  // Back to the default Gaussian pulse of width pulseWidth
+  void clear_SinglePEPulse();
+
   // Ionization and Secondary Scintillation (S2) parameters
   void set_g1_gas(double param) { g1_gas = param; }
   void set_s2Fano(double param) { s2Fano = param; }
@@ -149,10 +162,18 @@ class VDetector {
 
   virtual double OptTrans(double, double, double) { return 0.; }
 
+  // Single-phe pulse shape: amplitude per ns at t_ns after the photoelectron arrives,
+  // integrating to 1. Default: the table from set_SinglePEPulse if given, else a Gaussian
+  // of width pulseWidth. Override for an analytic shape.
+  virtual double SinglePEPulse(double t_ns);
+
+  // Times [ns, relative to arrival] outside which the pulse is negligible
+  virtual std::pair<double, double> SinglePEPulseExtent();
+
   // Digitised pulse of one photoelectron of the given area [phe] arriving at t0 [ns].
   // Returns {start time [ns], amplitude of each SAMPLE_SIZE sample [phe]...}, or an
-  // empty vector if no sample passed PULSEHEIGHT. Default: Gaussian of width
-  // PULSE_WIDTH with a random digitisation start; override for another SPE shape.
+  // empty vector if no sample passed PULSEHEIGHT. Uses SinglePEPulse for the shape, with
+  // a random digitisation start.
   virtual std::vector<double> SinglePEWaveForm(double area, double t0);
 
  protected:
@@ -178,6 +199,11 @@ class VDetector {
   double coinWind = 100;  // S1 coincidence window in ns
   int coinLevel = 2;      // how many PMTs have to fire for an S1 to count
   int numPMTs = 89;       // For coincidence calculation
+
+  double pulseWidth = 10.;  // sigma of the default Gaussian single-phe pulse, ns
+  // Tabulated single-phe pulse (empty: use the Gaussian); see set_SinglePEPulse
+  std::vector<double> pulseTableTimes;
+  std::vector<double> pulseTableShape;  // normalised so the pulse integrates to 1
 
   bool OldW13eV = true;  // for matching EXO-200's W measurement
   //"Linear noise" terms as defined in Dahl thesis and by D. McK
