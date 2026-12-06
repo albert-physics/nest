@@ -13,8 +13,23 @@
 #ifndef VDetector_hh
 #define VDetector_hh 1
 
+#include <cstdint>
 #include <utility>
 #include <vector>
+
+// One run of consecutive samples on one channel, kept because it passed the pod threshold
+struct WaveformPod {
+  int channel;
+  int64_t firstSample;            // sample k is centred on k * sampleWidth_ns after the interaction
+  std::vector<double> amplitude;  // phe per sample
+};
+
+// Zero-suppressed waveform of one S1 or S2, as built by VDetector::MakeWaveform
+struct Waveform {
+  double sampleWidth_ns = 0.;
+  std::vector<WaveformPod> pods;
+  double saturatedArea = 0.;  // phe removed by clipping samples at the saturation level
+};
 
 class VDetector {
  public:
@@ -38,6 +53,15 @@ class VDetector {
   double get_coinWind() const { return coinWind; }
   int get_coinLevel() const { return coinLevel; }
   int get_numPMTs() const { return numPMTs; }
+  // Channels [0, numBottomPMTs) are the bottom array; 0 means half of numPMTs
+  int get_numBottomPMTs() const { return numBottomPMTs > 0 ? numBottomPMTs : (numPMTs + 1) / 2; }
+
+  // Waveform (digitisation) parameters, in phe per sample
+  double get_waveformNoise() const { return waveformNoise; }
+  double get_podThreshold() const { return podThreshold; }
+  int get_podPreSamples() const { return podPreSamples; }
+  int get_podPostSamples() const { return podPostSamples; }
+  double get_saturation() const { return saturation; }
 
   // Single-phe pulse shape parameters
   double get_pulseWidth() const { return pulseWidth; }
@@ -99,6 +123,14 @@ class VDetector {
   void set_coinWind(double param) { coinWind = param; }
   void set_coinLevel(int param) { coinLevel = param; }
   void set_numPMTs(int param) { numPMTs = param; }
+  void set_numBottomPMTs(int param) { numBottomPMTs = param; }
+
+  // Waveform (digitisation) parameters, in phe per sample
+  void set_waveformNoise(double param) { waveformNoise = param; }
+  void set_podThreshold(double param) { podThreshold = param; }
+  void set_podPreSamples(int param) { podPreSamples = param; }
+  void set_podPostSamples(int param) { podPostSamples = param; }
+  void set_saturation(double param) { saturation = param; }
 
   // Single-phe pulse shape parameters
   void set_pulseWidth(double param) { pulseWidth = param; }  // default Gaussian pulse sigma [ns]
@@ -162,18 +194,41 @@ class VDetector {
 
   virtual double OptTrans(double, double, double) { return 0.; }
 
+  // Waveform model used by the Waveform S1/S2 modes. Each step can be overridden on
+  // its own: which channel a photoelectron lands on, the single-phe pulse shape, the
+  // electronics noise, or the whole digitisation and zero suppression (MakeWaveform).
+
+  // Channel of each photoelectron of one S1 (isS2 false) or S2 at (x, y, z) in mm.
+  // Default: bottom array with FitTBA's bottom fraction, a uniformly random PMT within the array.
+  virtual std::vector<int> AssignChannels(int numPhotoelectrons, double x, double y, double z,
+                                          bool isS2);
+
   // Single-phe pulse shape: amplitude per ns at t_ns after the photoelectron arrives,
   // integrating to 1. Default: the table from set_SinglePEPulse if given, else a Gaussian
   // of width pulseWidth. Override for an analytic shape.
   virtual double SinglePEPulse(double t_ns);
 
+  // Integral of SinglePEPulse from t0_ns to t1_ns (the share of a one-phe pulse in that
+  // interval). Default: Simpson's rule on SinglePEPulse; override with an exact integral if known.
+  virtual double SinglePEPulseIntegral(double t0_ns, double t1_ns);
+
   // Times [ns, relative to arrival] outside which the pulse is negligible
   virtual std::pair<double, double> SinglePEPulseExtent();
 
-  // Digitised pulse of one photoelectron of the given area [phe] arriving at t0 [ns].
-  // Returns {start time [ns], amplitude of each SAMPLE_SIZE sample [phe]...}, or an
-  // empty vector if no sample passed PULSEHEIGHT. Uses SinglePEPulse for the shape, with
-  // a random digitisation start.
+  // Electronics noise [phe] added to one sample of one channel. Default: Gaussian of width
+  // waveformNoise (no noise, and no random draws, when it is 0).
+  virtual double SampleNoise(int channel);
+
+  // Digitised, zero-suppressed waveform of photoelectrons with arrival times [ns], areas [phe]
+  // and channels. Default: integrate each pulse over SAMPLE_SIZE samples, add noise, clip at
+  // saturation, and keep pods of samples above podThreshold (plus pre/post samples) per channel.
+  virtual Waveform MakeWaveform(const std::vector<double>& times_ns,
+                                const std::vector<double>& areas_phe,
+                                const std::vector<int>& channels);
+
+  // Legacy single-phe pulse, no longer used by NEST's waveforms (kept for existing callers).
+  // Returns {start time [ns], amplitude of each SAMPLE_SIZE sample [phe]...}, using
+  // SinglePEPulse with a random digitisation start.
   virtual std::vector<double> SinglePEWaveForm(double area, double t0);
 
  protected:
@@ -199,6 +254,14 @@ class VDetector {
   double coinWind = 100;  // S1 coincidence window in ns
   int coinLevel = 2;      // how many PMTs have to fire for an S1 to count
   int numPMTs = 89;       // For coincidence calculation
+  int numBottomPMTs = 0;  // channels [0, numBottomPMTs) are the bottom array; 0 means half
+
+  // Waveform (digitisation) parameters, in phe per sample
+  double waveformNoise = 0.;    // Gaussian electronics noise per sample (0: none)
+  double podThreshold = 0.005;  // a channel's samples are kept around those above this
+  int podPreSamples = 2;        // samples kept before the first one above podThreshold
+  int podPostSamples = 2;       // samples kept after the last one above podThreshold
+  double saturation = 1e300;    // samples are clipped at this amplitude (default: never)
 
   double pulseWidth = 10.;  // sigma of the default Gaussian single-phe pulse, ns
   // Tabulated single-phe pulse (empty: use the Gaussian); see set_SinglePEPulse

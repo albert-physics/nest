@@ -200,6 +200,8 @@ class NESTcalc {
   vector<double> scintillation;  // return vector
   vector<double> newSpike;       // for re-doing spike counting more precisely
   vector<double> ionization;
+  Waveform s1Waveform;  // per-channel pods of the last GetS1 in Waveform mode
+  Waveform s2Waveform;  // per-channel pods of the last GetS2 in a waveform mode
 
   static constexpr double two_PI = 2. * M_PI;
   static constexpr double sqrt2 = gcem::sqrt(2.);
@@ -359,6 +361,10 @@ class NESTcalc {
   // This function also applies the extraction efficiency (binomial) and finite
   // electron mean free path or life time caused by electronegative impurities
   // (exponential)
+
+  // Per-channel pods of the last GetS1/GetS2 call in a waveform mode (empty otherwise)
+  const Waveform &GetS1Waveform() const { return s1Waveform; }
+  const Waveform &GetS2Waveform() const { return s2Waveform; }
 
   std::vector<double> CalculateG2(int verbosity = 1);
   // Calculates "g2" by combining the single electron size with the extraction

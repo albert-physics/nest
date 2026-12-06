@@ -2,6 +2,7 @@
 #include <exception>
 #include "NEST.hh"
 #include <stdexcept>
+#include <map>
 #include <mutex>
 
 #define ZurichEXOW 1.1716263232
@@ -15,9 +16,37 @@
 using namespace std;
 using namespace NEST;
 
-static constexpr int podLength = 1100;  // roughly 100-1,000 ns for S1 in LXe, 5000 - roughly 6-11us for LAr
 static constexpr double McMConst = 0.0; //NR Nq pow law +const
 bool kr83m_reported_low_deltaT = false;  // to aid in verbosity
+
+namespace {
+// One waveform sample summed over the channels of each PMT array
+struct ArraySample {
+  int64_t time_ns = 0;
+  double bottom = 0.;
+  double top = 0.;
+};
+
+// The waveform's pods summed over channels, one entry per sample in time order
+std::vector<ArraySample> SumOverChannels(const Waveform& waveform, int numBottomPMTs) {
+  std::map<int64_t, ArraySample> samples;
+  for (const WaveformPod& pod : waveform.pods) {
+    for (size_t i = 0; i < pod.amplitude.size(); ++i) {
+      const int64_t sample = pod.firstSample + int64_t(i);
+      ArraySample& summed = samples[sample];
+      summed.time_ns = std::llround(double(sample) * waveform.sampleWidth_ns);
+      if (pod.channel < numBottomPMTs)
+        summed.bottom += pod.amplitude[i];
+      else
+        summed.top += pod.amplitude[i];
+    }
+  }
+  std::vector<ArraySample> ordered;
+  ordered.reserve(samples.size());
+  for (const auto& entry : samples) ordered.push_back(entry.second);
+  return ordered;
+}
+}  // namespace
 
 NESTresult NESTcalc::FullCalculation(INTERACTION_TYPE species, double energy,
                                      double density, double dfield, double A,
@@ -1312,7 +1341,7 @@ const vector<double> &NESTcalc::GetS1(
     uint64_t evtNum, double dfield, double energy, S1CalculationMode mode,
     int outputTiming, vector<int64_t> &wf_time, vector<double> &wf_amp) {
   int Nph = quanta.photons;
-  double subtract[2] = {0., 0.};
+  s1Waveform = Waveform();
 
   photon_areas.clear();
   photon_areas.resize(2);
@@ -1508,11 +1537,6 @@ const vector<double> &NESTcalc::GetS1(
   }
 
   if (current_mode == S1CalculationMode::Waveform) {
-    vector<double> PEperBin, AreaTable[2], TimeTable[2];
-    int numPts = podLength - 100 * SAMPLE_SIZE;
-    AreaTable[0].resize(numPts, 0.);
-    AreaTable[1].resize(numPts, 0.);
-
     int total_photons = (int)std::abs(spike);
     int excitons = int(double(total_photons) * double(quanta.excitons) /
                        double(quanta.photons));
@@ -1528,9 +1552,9 @@ const vector<double> &NESTcalc::GetS1(
       else
 	pulseFile << "Event#\tt [ns]" << endl;
     }
-    
+
     if ( outputTiming == 2 ) {
-      for ( int ii = 0; ii < (int)std::abs(spike); ++ii ) {
+      for ( int ii = 0; ii < total_photons; ++ii ) {
 	char line[80];
 	snprintf(
 		 line, 80, "%llu\t%.3f", (long long unsigned int)evtNum,
@@ -1538,91 +1562,48 @@ const vector<double> &NESTcalc::GetS1(
 	pulseFile << line << endl;
       }
     } else {
+      // Area and channel of each detected photon's photoelectron(s)
+      std::vector<double> areas(total_photons);
+      for (int ii = 0; ii < total_photons; ++ii)
+        areas[ii] = photon_areas[0][ii] + photon_areas[1][ii];
+      std::vector<int> channels = fdetector->AssignChannels(
+          total_photons, truthPosX, truthPosY, truthPosZ, false);
+      s1Waveform = fdetector->MakeWaveform(photon_times, areas, channels);
+      pulseArea -= s1Waveform.saturatedArea;
 
-    int ii, index;
-    double min = 1e100, pTime;
-    const double s1BottomFraction = fdetector->FitTBA(truthPosX, truthPosY, truthPosZ)[0];
-    for (ii = 0; ii < (int)std::abs(spike); ++ii) {
-      PEperBin.clear();
-      PEperBin = fdetector->SinglePEWaveForm(
-          photon_areas[0][ii] + photon_areas[1][ii], photon_times[ii]);
-      int total = static_cast<int>(PEperBin.size()) - 1;
-      int whichArray;
-      if (RandomGen::rndm()->rand_uniform() < s1BottomFraction) {
-        whichArray = 0;
-      } else {
-        whichArray = 1;
-      }
-      for (int kk = 0; kk < total; ++kk) {
-        pTime = PEperBin[0] + kk * SAMPLE_SIZE;
-        index = int(floor(pTime / SAMPLE_SIZE + 0.5)) + numPts / 2;
-        if (index < 0) {
-          index = 0;
+      // With too few PMTs firing, photons later than the first by more than the
+      // coincidence window do not count
+      const bool applyCoincidenceWindow = nHits <= fdetector->get_coinLevel();
+      double firstArrival = 0.;
+      if (total_photons > 0)
+        firstArrival = *std::min_element(photon_times.begin(), photon_times.end());
+      if (applyCoincidenceWindow) {
+        for (int ii = 0; ii < total_photons; ++ii) {
+          if (photon_times[ii] - firstArrival > fdetector->get_coinWind()) {
+            --spike;
+            pulseArea -= areas[ii];
+          }
         }
-        if (index >= numPts) {
-          index = numPts - 1;
-        }
-        AreaTable[whichArray][index] +=
-            10. * (1. + PULSEHEIGHT) *
-            (photon_areas[0][ii] + photon_areas[1][ii]) *
-            fdetector->SinglePEPulse(pTime - photon_times[ii]);
-      }
-      if (total >= 0) {
-        if (PEperBin[0] < min) {
-          min = PEperBin[0];
-        }
-        TimeTable[0].emplace_back(PEperBin[0]);
-      }
-    }
-    double tRandOffset =
-        (SAMPLE_SIZE / 2.) *
-        (2. * RandomGen::rndm()->rand_uniform() -
-         1.);  //-16,20 was good for LUX, but made weird skew in fP
-    for (ii = 0; ii < numPts; ++ii) {
-      if ((AreaTable[0][ii] + AreaTable[1][ii]) <= PULSEHEIGHT) {
-        continue;
       }
 
-      wf_time.emplace_back((ii - numPts / 2) * SAMPLE_SIZE);
-      wf_amp.emplace_back(AreaTable[0][ii] + AreaTable[1][ii]);
-
-      if (outputTiming >= 0) {
-        char line[80];
-        if (AreaTable[0][ii] > PHE_MAX) {
-          subtract[0] = AreaTable[0][ii] - PHE_MAX;
-        } else {
-          subtract[0] = 0.0;
+      for (const ArraySample& sample :
+           SumOverChannels(s1Waveform, fdetector->get_numBottomPMTs())) {
+        const double amplitude = sample.bottom + sample.top;
+        if (amplitude <= PULSEHEIGHT) continue;
+        wf_time.emplace_back(sample.time_ns);
+        wf_amp.emplace_back(amplitude);
+        if (outputTiming >= 0) {
+          const bool inWindow = not applyCoincidenceWindow or
+                                double(sample.time_ns) - firstArrival <= fdetector->get_coinWind();
+          char line[80];
+          snprintf(line, 80, "%llu\t%lld\t%.3f\t%.3f\t%d", (long long unsigned int)evtNum,
+                   (long long int)sample.time_ns, sample.bottom, sample.top, int(inWindow));
+          pulseFile << line << endl;
         }
-        if (AreaTable[1][ii] > PHE_MAX) {
-          subtract[1] = AreaTable[1][ii] - PHE_MAX;
-        } else {
-          subtract[1] = 0.0;
-        }
-        snprintf(
-            line, 80, "%llu\t%lld\t%.3f\t%.3f", (long long unsigned int)evtNum,
-            (long long int)wf_time.back() + (long long int)tRandOffset,
-            AreaTable[0][ii] - subtract[0], AreaTable[1][ii] - subtract[1]);
-        pulseFile << line << flush;
       }
-
-      if (((ii - numPts / 2) * SAMPLE_SIZE - (int)min) >
-              fdetector->get_coinWind() &&
-          nHits <= fdetector->get_coinLevel()) {
-        pulseArea -= (AreaTable[0][ii] + AreaTable[1][ii]);
-        pulseFile << "\t0" << endl;
-      } else {
-        pulseFile << "\t1" << endl;
-      }
-    }
-    for (ii = 0; ii < TimeTable[0].size(); ++ii) {
-      if ((TimeTable[0][ii] - min) > fdetector->get_coinWind() &&
-          nHits <= fdetector->get_coinLevel()) {
-        --spike;
-      }
-    }
     }
   }
-  
+
   if (fdetector->get_noiseLinear()[0] >= 1.0)
     cerr << " !!WARNING!! S1 linear noise term is greater than or equal to 100% "
             "(i.e. 1.0) Did you mistake fraction for percent??"
@@ -1639,7 +1620,6 @@ const vector<double> &NESTcalc::GetS1(
     pulseArea = RandomGen::rndm()->rand_gauss(
         pulseArea, fdetector->get_noiseLinear()[0] * pulseArea, true);
   }
-  pulseArea -= (subtract[0] + subtract[1]);
   if (pulseArea < fdetector->get_sPEthr()) pulseArea = 0.;
   if (spike < 0) spike = 0;
   double pulseAreaC = pulseArea / posDepSm;
@@ -1752,8 +1732,7 @@ const vector<double> &NESTcalc::GetS2(
   double gasGap = g2_params[4];
 
   std::fill(ionization.begin(), ionization.end(), 0);
-
-  double subtract[2] = {0., 0.};
+  s2Waveform = Waveform();
   int i;
   bool eTrain = false;
   if (mode == S2CalculationMode::WaveformWithEtrain &&
@@ -1802,7 +1781,8 @@ const vector<double> &NESTcalc::GetS2(
     uint64_t k;
     int stopPoint;
     double tau1, tau2, E_liq, amp2;
-    vector<double> electronstream, AreaTableBot[2], AreaTableTop[2], TimeTable;
+    vector<double> electronstream;
+    std::vector<double> peTimes, peAreas;  // arrival time [ns] and area [phe] of each photoelectron
     if (eTrain) {
       stopPoint = RandomGen::rndm()->binom_draw(
           Ne, exp(-dt / fdetector->get_eLife_us()));
@@ -1841,11 +1821,9 @@ const vector<double> &NESTcalc::GetS2(
     double dt_gas = gasGap / driftVelocity_gas;
     double sigmaDLg = 10. * sqrt(2. * Diff_Long_Gas * dt_gas * 1e-6);
     double sigmaDTg = 10. * sqrt(2. * Diff_Tran_Gas * dt_gas * 1e-6);
-    const double s2BottomFraction = fdetector->FitTBA(truthPosX, truthPosY, truthPosZ)[1];
     const double speMean = 1. / RandomGen::rndm()->FindNewMean(fdetector->get_sPEres());
     double tauTrap = 0.28326 + 5303/(dfield*dfield);  // microseconds, to match
     // LZ SR3, LUX Run03, Xe100/10. 0.185 (fixed) based on 1310.1117 (Gaussian)
-    double min = 1e100;
     for (i = 0; i < stopPoint; ++i) {
       elecTravT = 0.;  // resetting for the current electron
       DL = RandomGen::rndm()->rand_gauss(0., sigmaDL, false);
@@ -1924,66 +1902,26 @@ const vector<double> &NESTcalc::GetS2(
                          electronstream[i]) *
                             1e3 +
                         photon_times[k];
-        if (offset < min) min = offset;
-        if (RandomGen::rndm()->rand_uniform() < s2BottomFraction) {
-          AreaTableBot[0].emplace_back(phe);
-          AreaTableTop[0].emplace_back(0.0);
-        } else {
-          AreaTableBot[0].emplace_back(0.0);
-          AreaTableTop[0].emplace_back(phe);
-        }
-        TimeTable.emplace_back(offset);
+        peTimes.emplace_back(offset);
+        peAreas.emplace_back(phe);
       }
     }
-    int numPts = Nphe * 1000;
-    if (numPts < 1000 / SAMPLE_SIZE) numPts = 1000 / SAMPLE_SIZE;
-    min -= 5. * SAMPLE_SIZE;
-    for (k = 0; k < Nphe; ++k) {
-      vector<double> PEperBin;
-      if (ValidityTests::nearlyEqual(AreaTableBot[0][k], 0.0))
-        PEperBin =
-            fdetector->SinglePEWaveForm(AreaTableTop[0][k], TimeTable[k] - min);
-      else {
-        PEperBin =
-            fdetector->SinglePEWaveForm(AreaTableBot[0][k], TimeTable[k] - min);
-      }
-      for (i = 0; i < int(PEperBin.size()) - 1; ++i) {
-        double eTime = PEperBin[0] + i * SAMPLE_SIZE;
-        int index = int(floor(eTime / SAMPLE_SIZE + 0.5));
-        index = NESTcalc::clamp(index, 0, numPts - 1);
-        if (index >= int(AreaTableBot[1].size())) {
-          AreaTableBot[1].resize(index + 1, 0.);
-          AreaTableTop[1].resize(index + 1, 0.);
-        }
-        const double shape = fdetector->SinglePEPulse(eTime - TimeTable[k] + min);
-        if (ValidityTests::nearlyEqual(AreaTableBot[0][k], 0.0))
-          AreaTableTop[1][index] += 10. * AreaTableTop[0][k] * shape;
-        else {
-          AreaTableBot[1][index] += 10. * AreaTableBot[0][k] * shape;
-        }
-      }
-    }
-    for (k = 0; k < AreaTableBot[1].size(); ++k) {
-      if ((AreaTableBot[1][k] + AreaTableTop[1][k]) <= PULSEHEIGHT) continue;
-      wf_time.emplace_back(k * SAMPLE_SIZE + int64_t(min + SAMPLE_SIZE / 2.));
-      wf_amp.emplace_back(AreaTableBot[1][k] + AreaTableTop[1][k]);
+    std::vector<int> channels = fdetector->AssignChannels(
+        int(peTimes.size()), truthPosX, truthPosY, truthPosZ, true);
+    s2Waveform = fdetector->MakeWaveform(peTimes, peAreas, channels);
+    pulseArea -= s2Waveform.saturatedArea;
 
+    // Summed waveform is appended: execNEST passes the same vectors to GetS1 and GetS2
+    for (const ArraySample& sample :
+         SumOverChannels(s2Waveform, fdetector->get_numBottomPMTs())) {
+      const double amplitude = sample.bottom + sample.top;
+      if (amplitude <= PULSEHEIGHT) continue;
+      wf_time.emplace_back(sample.time_ns);
+      wf_amp.emplace_back(amplitude);
       if (outputTiming >= 0) {
         char line[80];
-        if (AreaTableBot[1][k] > PHE_MAX)
-          subtract[0] = AreaTableBot[1][k] - PHE_MAX;
-        else {
-          subtract[0] = 0.0;
-        }
-        if (AreaTableTop[1][k] > PHE_MAX)
-          subtract[1] = AreaTableTop[1][k] - PHE_MAX;
-        else {
-          subtract[1] = 0.0;
-        }
-        snprintf(line, 80, "%llu\t%lld\t%.3f\t%.3f",
-                 (long long unsigned int)evtNum, (long long int)wf_time.back(),
-                 AreaTableBot[1][k] - subtract[0],
-                 AreaTableTop[1][k] - subtract[1]);
+        snprintf(line, 80, "%llu\t%lld\t%.3f\t%.3f", (long long unsigned int)evtNum,
+                 (long long int)sample.time_ns, sample.bottom, sample.top);
         pulseFile << line << endl;
       }
     }
@@ -2016,7 +1954,6 @@ const vector<double> &NESTcalc::GetS2(
     pulseArea = RandomGen::rndm()->rand_gauss(
         pulseArea, fdetector->get_noiseLinear()[1] * pulseArea, true);
   }
-  pulseArea -= (subtract[0] + subtract[1]);
   double pulseAreaC =
       pulseArea / exp(-dt / fdetector->get_eLife_us()) / posDepSm;
   double Nphd = pulseArea / (1. + fdetector->get_P_dphe());
