@@ -221,9 +221,12 @@ class NESTcalc {
       const std::vector<double> &NRYieldsParam = default_NRYieldsParam,
       const std::vector<double> &NRERWidthsParam = default_NRERWidthsParam,
       const std::vector<double> &ERYieldsParam = default_ERYieldsParam,
-      bool do_times =
-          true);  // the so-called full NEST calculation puts together all the
-                  // individual functions/calculations below
+      bool do_times = true,
+      double SkewnessER = -999.,
+      bool placeholder_photon_times = true);  // the so-called full NEST calculation puts
+          // together all the individual functions/calculations below. SkewnessER is passed to
+          // GetQuanta (-999: LUX model). Without do_times, photon_times holds one 0 ns
+          // placeholder per photon if placeholder_photon_times, else it is left empty
 
   double PhotonTime(
       INTERACTION_TYPE species, bool exciton, double dfield, double energy,
