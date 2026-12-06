@@ -259,6 +259,7 @@ int main(int argc, char** argv) {
 void NESTObservableArray::store_signals(
   double energy,
   std::vector<double> pos,
+  std::vector<double> smearPos,
   NESTresult result,
   std::vector<double> s1,
   std::vector<double> s2,
@@ -272,11 +273,17 @@ void NESTObservableArray::store_signals(
   x_mm.push_back(pos[0]);
   y_mm.push_back(pos[1]);
   z_mm.push_back(pos[2]);
+  x_smeared_mm.push_back(smearPos[0]);
+  y_smeared_mm.push_back(smearPos[1]);
 
   // Handle quanta
   n_photons.push_back(result.quanta.photons);
   n_electrons.push_back(result.quanta.electrons);
   s1_photon_times.push_back(result.photon_times);
+
+  // GetS1 and GetS2 flag a failed coincidence or threshold by making entries 0-7 negative
+  s1_passed.push_back(not (s1[0] < 0.));
+  s2_passed.push_back(not (s2[0] < 0.));
 
   // Handle S1
   // 
@@ -332,17 +339,25 @@ NESTObservableArray runNESTvec(
     std::vector<double> eList,
     std::vector<vector<double>> pos3dxyz,
     double inField,
-    int seed,
+    std::optional<int64_t> seed,
     std::vector<double> ERYieldsParam,
     std::vector<double> NRYieldsParam,
     std::vector<double> NRERWidthsParam,
     S1CalculationMode s1mode,
     S2CalculationMode s2mode,
-    bool calculate_times
+    bool calculate_times,
+    std::optional<double> massNum,
+    std::optional<double> atomNum,
+    double erSkewness,
+    bool smearPositions
   ) {
   NESTcalc calc(detector);
 
-  RandomGen::rndm()->SetSeed(seed);
+  if (seed.has_value()) RandomGen::rndm()->SetSeed(*seed);
+
+  // Recoiling particle: the detector medium unless given (e.g. 4, 2 for alphas)
+  const double particleMass = massNum.value_or(detector->get_molarMass());
+  const double particleCharge = atomNum.value_or(ATOM_NUM);
 
   std::vector<double> s1_wf_amp;
   std::vector<double> s2_wf_amp;
@@ -350,6 +365,7 @@ NESTObservableArray runNESTvec(
   std::vector<int64_t> s2_wf_time;
 
     std::vector<double> g2_params = calc.CalculateG2(0); // 0 remove's unneeded details for SE
+  double g2 = std::abs(g2_params[3]);
   double rho = calc.SetDensity(detector->get_T_Kelvin(), detector->get_p_bar());
 
   auto OutputResults = NESTObservableArray();
@@ -361,7 +377,6 @@ NESTObservableArray runNESTvec(
     s2_wf_time.clear();
     
     std::vector<double> truthPos = pos3dxyz[i];
-    // ignoring position smearing in this quick function
     std::vector<double> smearPos = truthPos;
     
     if ( verbosity > 0 &&
@@ -375,12 +390,21 @@ NESTObservableArray runNESTvec(
     // This is effectivly the yield code where we use NEST to predicate the number of 
     // photons and electrons realeased for a given interaction
     NESTresult result = calc.FullCalculation(
-        particleType, eList[i], rho, useField, detector->get_molarMass(),
-        ATOM_NUM, NRYieldsParam, NRERWidthsParam, ERYieldsParam, calculate_times);
+        particleType, eList[i], rho, useField, particleMass, particleCharge,
+        NRYieldsParam, NRERWidthsParam, ERYieldsParam, calculate_times, erSkewness,
+        false);  // placeholder_photon_times: none when times are not requested
     double vD = calc.SetDriftVelocity(detector->get_T_Kelvin(), rho, useField, detector->get_p_bar());
 
     // vD,vDmiddle assumed same (uniform field)
     double driftTime = (detector->get_TopDrift() - truthPos[2]) / vD;
+
+    // Same smearing rule as execNEST when MCtruthPos is false
+    double expectedS2phd = g2 * result.quanta.electrons * exp(-driftTime / detector->get_eLife_us());
+    if (smearPositions and expectedS2phd > PHE_MIN) {
+      std::vector<double> xySmeared = calc.xyResolution(truthPos[0], truthPos[1], expectedS2phd);
+      smearPos[0] = xySmeared[0];
+      smearPos[1] = xySmeared[1];
+    }
 
     // Here we simulate the detector response to estimate the detected S1
     int s1_output_timings = -1; // We don't want to export the timings to disk
@@ -396,13 +420,7 @@ NESTObservableArray runNESTvec(
                      useField, s2mode, s2_output_timings, s2_wf_time,
                      s2_wf_amp, g2_params);
 
-    // FullCalculation will still store a vector of zeros in photon_times event when not requested
-    // Setting to an empty vector to save memory
-    if (not calculate_times){
-      result.photon_times = {};
-    }
-
-    OutputResults.store_signals(eList[i], truthPos, result, s1, s2, s1_wf_time, s1_wf_amp, s2_wf_time, s2_wf_amp);
+    OutputResults.store_signals(eList[i], truthPos, smearPos, result, s1, s2, s1_wf_time, s1_wf_amp, s2_wf_time, s2_wf_amp);
   }
 
   return OutputResults;

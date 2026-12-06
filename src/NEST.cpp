@@ -54,17 +54,19 @@ NESTresult NESTcalc::FullCalculation(INTERACTION_TYPE species, double energy,
                                      const std::vector<double> &NRYieldsParam,
                                      const std::vector<double> &NRERWidthsParam,
                                      const std::vector<double> &ERYieldsParam,
-                                     bool do_times /*=true*/) {
+                                     bool do_times /*=true*/,
+                                     double SkewnessER /*=-999.*/,
+                                     bool placeholder_photon_times /*=true*/) {
   if (density < 1.) fdetector->set_inGas(true);
   NESTresult result;
   result.yields = GetYields(species, energy, density, dfield, A, Z,
                             NRYieldsParam, ERYieldsParam);
   result.quanta =
-      GetQuanta(result.yields, density, NRERWidthsParam, -999.);
+      GetQuanta(result.yields, density, NRERWidthsParam, SkewnessER);
   if (do_times)
     result.photon_times = GetPhotonTimes(
         species, result.quanta.photons, result.quanta.excitons, dfield, energy);
-  else {
+  else if (placeholder_photon_times) {
     result.photon_times = photonstream(result.quanta.photons, 0.0);
   }
   return result;

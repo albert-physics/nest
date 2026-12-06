@@ -3,6 +3,8 @@
 
 #include "NEST.hh"
 
+#include <optional>
+
 using namespace std;
 using namespace NEST;
 
@@ -15,6 +17,7 @@ class NESTObservableArray {
     void store_signals(
       double energy,
       std::vector<double> pos,
+      std::vector<double> smearPos,
       NESTresult result,
       std::vector<double> s1,
       std::vector<double> s2,
@@ -30,6 +33,10 @@ class NESTObservableArray {
     std::vector<double> y_mm;
     std::vector<double> z_mm;
 
+    // Reconstructed position used for the S1 and S2 corrections
+    std::vector<double> x_smeared_mm;
+    std::vector<double> y_smeared_mm;
+
     // Quanta
     std::vector<int> n_electrons;
     std::vector<int> n_photons;
@@ -44,6 +51,7 @@ class NESTObservableArray {
     std::vector<double> s1c_phd; // same as s1r_phd, but XYZ-corrected   
     std::vector<double> s1r_spike; // spike count, NO XYZ correction   
     std::vector<double> s1c_spike; // spike count, WITH XYZ correction   
+    std::vector<bool> s1_passed; // false if GetS1 flagged a failed coincidence (values above are magnitudes)
 
     std::vector<std::vector<double>> s1_photon_times; // Time that S1 photons reach a PMT (includes undetected photons)
 
@@ -56,6 +64,7 @@ class NESTObservableArray {
     std::vector<double> s2c_phe; // same as s2r_phe WITH XYZ correction
     std::vector<double> s2r_phd; // same s2r_phe, adjusted/corrected *downward* for 2-PE effect (LUX phd units)
     std::vector<double> s2c_phd; // same as s2r_phd, but XYZ-corrected
+    std::vector<bool> s2_passed; // false if GetS2 flagged the S2 as below s2_thr (values above are magnitudes)
 
     // Waveforms
     std::vector<std::vector<int64_t>> s1_waveform_time;
@@ -74,15 +83,23 @@ int execNEST(VDetector* detector, double numEvts, const string& type,
              const string& posiMuon, double fPos, int seed, bool no_seed,
              double dayNumber);
 
+// seed: std::nullopt keeps the generator's current stream instead of reseeding.
+// massNum, atomNum: of the recoiling particle (e.g. 4, 2 for alphas); std::nullopt
+// means the detector medium. erSkewness: -999 uses the LUX ER skew model, 0 none.
+// smearPositions: correct S1 and S2 at an xyResolution-smeared position, as execNEST does.
 NESTObservableArray runNESTvec(VDetector* detector,
                                INTERACTION_TYPE scatterType,
                                std::vector<double> eList,
                                std::vector<std::vector<double>> pos3dxyz,
-                               double inField = -1.0, int seed = 0,   
+                               double inField = -1.0, std::optional<int64_t> seed = 0,
                                std::vector<double> ERYieldsParam = default_ERYieldsParam,
                                std::vector<double> NRYieldsParam = default_NRYieldsParam,
                                std::vector<double> NRERWidthsParam = default_NRERWidthsParam,
                                S1CalculationMode s1mode = NEST::S1CalculationMode::Full,
                                S2CalculationMode s2mode = NEST::S2CalculationMode::Full,
-                               bool calculate_times = false);
+                               bool calculate_times = false,
+                               std::optional<double> massNum = std::nullopt,
+                               std::optional<double> atomNum = std::nullopt,
+                               double erSkewness = -999.,
+                               bool smearPositions = false);
 #endif
