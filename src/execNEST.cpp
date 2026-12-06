@@ -255,6 +255,28 @@ int main(int argc, char** argv) {
   return exec;
 }
 
+void NESTObservableArray::store_pods(const Waveform& s1Waveform, const Waveform& s2Waveform) {
+  auto flatten = [](const Waveform& waveform, std::vector<int>& channel, std::vector<int64_t>& time,
+                    std::vector<double>& amplitude) {
+    for (const WaveformPod& pod : waveform.pods) {
+      for (size_t i = 0; i < pod.amplitude.size(); ++i) {
+        const int64_t sample = pod.firstSample + int64_t(i);
+        channel.push_back(pod.channel);
+        time.push_back(std::llround(double(sample) * waveform.sampleWidth_ns));
+        amplitude.push_back(pod.amplitude[i]);
+      }
+    }
+  };
+  s1_pod_channel.emplace_back();
+  s1_pod_time.emplace_back();
+  s1_pod_amplitude.emplace_back();
+  flatten(s1Waveform, s1_pod_channel.back(), s1_pod_time.back(), s1_pod_amplitude.back());
+  s2_pod_channel.emplace_back();
+  s2_pod_time.emplace_back();
+  s2_pod_amplitude.emplace_back();
+  flatten(s2Waveform, s2_pod_channel.back(), s2_pod_time.back(), s2_pod_amplitude.back());
+}
+
 // Method to store the results from simulating an S1 and an S2
 void NESTObservableArray::store_signals(
   double energy,
@@ -421,6 +443,7 @@ NESTObservableArray runNESTvec(
                      s2_wf_amp, g2_params);
 
     OutputResults.store_signals(eList[i], truthPos, smearPos, result, s1, s2, s1_wf_time, s1_wf_amp, s2_wf_time, s2_wf_amp);
+    OutputResults.store_pods(calc.GetS1Waveform(), calc.GetS2Waveform());
   }
 
   return OutputResults;

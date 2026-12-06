@@ -27,6 +27,9 @@ class NESTObservableArray {
       std::vector<double> s2_wf_amp
     );
 
+    // Stores one event's per-channel S1 and S2 pods, flattened to one entry per sample
+    void store_pods(const Waveform& s1Waveform, const Waveform& s2Waveform);
+
     // Truth 
     std::vector<double> energy_kev;
     std::vector<double> x_mm;
@@ -71,6 +74,14 @@ class NESTObservableArray {
     std::vector<std::vector<double>> s1_waveform_amp;
     std::vector<std::vector<int64_t>> s2_waveform_time;
     std::vector<std::vector<double>> s2_waveform_amp;
+
+    // Per-channel pods from the Waveform modes (empty otherwise): one entry per kept sample
+    std::vector<std::vector<int>> s1_pod_channel;
+    std::vector<std::vector<int64_t>> s1_pod_time;      // sample centre, ns after the interaction
+    std::vector<std::vector<double>> s1_pod_amplitude;  // phe per sample
+    std::vector<std::vector<int>> s2_pod_channel;
+    std::vector<std::vector<int64_t>> s2_pod_time;
+    std::vector<std::vector<double>> s2_pod_amplitude;
 };
 
 vector<vector<double>> GetBand(vector<double> S1s, vector<double> S2s,
